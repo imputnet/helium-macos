@@ -1,0 +1,623 @@
+--- a/chrome/browser/chrome_browser_main_mac.mm
++++ b/chrome/browser/chrome_browser_main_mac.mm
+@@ -33,6 +33,7 @@
+ #if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_SPARKLE)
+ #include "chrome/browser/mac/sparkle_glue.h"
+ #endif
++#include "chrome/browser/translate/mac_translation_provider.h"
+ #include "chrome/browser/ui/cocoa/main_menu_builder.h"
+ #include "chrome/browser/ui/cocoa/renderer_context_menu/chrome_swizzle_services_menu_updater.h"
+ #include "chrome/browser/updater/updater.h"
+@@ -42,6 +43,7 @@
+ #include "chrome/common/pref_names.h"
+ #include "chrome/grit/branded_strings.h"
+ #include "components/metrics/metrics_service.h"
++#include "components/translate/core/browser/translation_provider.h"
+ #include "components/version_info/channel.h"
+ #include "content/public/common/main_function_params.h"
+ #include "content/public/common/result_codes.h"
+@@ -174,6 +176,9 @@ int ChromeBrowserMainPartsMac::PreCreate
+ void ChromeBrowserMainPartsMac::PreProfileInit() {
+   ChromeBrowserMainPartsPosix::PreProfileInit();
+ 
++  translate::RegisterTranslationProvider(
++      std::make_unique<translate::MacTranslationProvider>());
++
+   // This is called here so that the app shim socket is only created after
+   // taking the singleton lock.
+   g_browser_process->platform_part()->app_shim_listener()->Init();
+--- a/chrome/browser/translate/BUILD.gn
++++ b/chrome/browser/translate/BUILD.gn
+@@ -93,6 +93,18 @@ source_set("impl") {
+     ]
+   }
+ 
++  if (is_mac) {
++    sources += [
++      "mac_translation_provider.h",
++      "mac_translation_provider.mm",
++    ]
++    deps += [ "//chrome/browser:primitives" ]
++    frameworks = [
++      "Foundation.framework",
++      "NaturalLanguage.framework",
++    ]
++  }
++
+   if (enable_pdf) {
+     deps += [ "//components/pdf/browser" ]
+   }
+--- /dev/null
++++ b/chrome/browser/translate/mac_translation_provider.h
+@@ -0,0 +1,64 @@
++// Copyright 2026 The Helium Authors
++// You can use, redistribute, and/or modify this source code under
++// the terms of the GPL-3.0 license that can be found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_TRANSLATE_MAC_TRANSLATION_PROVIDER_H_
++#define CHROME_BROWSER_TRANSLATE_MAC_TRANSLATION_PROVIDER_H_
++
++#include <map>
++#include <memory>
++#include <string>
++#include <utility>
++
++#include "base/memory/weak_ptr.h"
++#include "components/translate/core/browser/translation_provider.h"
++
++namespace translate {
++
++// Translates on the device with the Translation framework that comes with
++// macOS. Languages are installed in the system settings.
++class MacTranslationProvider : public TranslationProvider {
++ public:
++  MacTranslationProvider();
++  ~MacTranslationProvider() override;
++
++  MacTranslationProvider(const MacTranslationProvider&) = delete;
++  MacTranslationProvider& operator=(const MacTranslationProvider&) = delete;
++
++  // TranslationProvider:
++  std::string GetId() const override;
++  std::u16string GetName() const override;
++  bool IsAvailable() const override;
++  bool SendsTextOffDevice() const override;
++  PairState GetPairState(const std::string& source_lang,
++                         const std::string& target_lang) const override;
++  void PrepareTranslation(const std::string& source_lang,
++                          const std::string& target_lang,
++                          const PrefService& prefs,
++                          ConfirmSetupCallback confirm_setup,
++                          PrepareCallback callback) override;
++  std::unique_ptr<TranslationSession> StartSession(const GURL& url) override;
++
++ private:
++  using LanguagePair = std::pair<std::string, std::string>;
++
++  void OnPairStateKnown(LanguagePair languages,
++                        ConfirmSetupCallback confirm_setup,
++                        PrepareCallback callback,
++                        PairState state);
++  void StartSetup(LanguagePair languages,
++                  SetupProgressCallback progress,
++                  base::OnceCallback<void(bool)> callback);
++  void OnPairInstalled(LanguagePair languages,
++                       base::OnceCallback<void(bool)> callback,
++                       bool installed);
++
++  // What the system last said about each pair.
++  std::map<LanguagePair, PairState> pair_states_;
++
++  base::WeakPtrFactory<MacTranslationProvider> weak_ptr_factory_{this};
++};
++
++}  // namespace translate
++
++#endif  // CHROME_BROWSER_TRANSLATE_MAC_TRANSLATION_PROVIDER_H_
+--- /dev/null
++++ b/chrome/browser/translate/mac_translation_provider.mm
+@@ -0,0 +1,504 @@
++// Copyright 2026 The Helium Authors
++// You can use, redistribute, and/or modify this source code under
++// the terms of the GPL-3.0 license that can be found in the LICENSE file.
++
++#include "chrome/browser/translate/mac_translation_provider.h"
++
++#import <Foundation/Foundation.h>
++#import <NaturalLanguage/NaturalLanguage.h>
++
++#include <string_view>
++#include <utility>
++#include <vector>
++
++#include "base/containers/fixed_flat_map.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/sys_string_conversions.h"
++#include "base/task/bind_post_task.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "chrome/browser/platform_util.h"
++#include "components/translate/core/common/translate_errors.h"
++#include "url/gurl.h"
++
++// Translation's public API is Swift-only. These describe the private
++// Objective-C classes behind TranslationSession, looked up at runtime.
++
++@protocol HeliumLTTextSessionConfiguration <NSObject>
++- (void)setSourceLocale:(NSLocale*)locale;
++- (void)setTargetLocale:(NSLocale*)locale;
++- (void)setIsHeadless:(BOOL)isHeadless;
++@end
++
++@protocol HeliumLTTextSession <NSObject>
++- (instancetype)initWithConfiguration:
++    (id<HeliumLTTextSessionConfiguration>)configuration;
++- (void)setAllowOnlineTranslation:(BOOL)allowOnlineTranslation;
++- (void)translateBatch:(NSArray*)batch
++           itemHandler:(id)itemHandler
++     completionHandler:(void (^)(NSArray* results, NSError* error))completion;
++@end
++
++@protocol HeliumLTTextInput <NSObject>
++- (instancetype)initWithSourceText:(NSString*)sourceText
++                  clientIdentifier:(NSString*)clientIdentifier;
++@end
++
++@protocol HeliumLTTextResult <NSObject>
++- (NSString*)clientIdentifier;
++- (NSString*)targetText;
++@end
++
++@protocol HeliumLTLanguageAvailability <NSObject>
++- (void)statusFromLanguage:(NSLocale*)sourceLocale
++                toLanguage:(NSLocale*)targetLocale
++                completion:(void (^)(NSUInteger status))completion;
++@end
++
++namespace translate {
++namespace {
++
++using PairState = TranslationProvider::PairState;
++
++constexpr char kTranslationLanguagesSettingsUrl[] =
++    "x-apple.systempreferences:com.apple.Localization-Settings.extension?"
++    "translation";
++constexpr base::TimeDelta kInstallPollInterval = base::Seconds(3);
++constexpr base::TimeDelta kInstallTimeout = base::Minutes(10);
++
++// Values of _LTLanguageAvailability's status for a language pair.
++constexpr NSUInteger kLanguageStatusInstalled = 1;
++constexpr NSUInteger kLanguageStatusSupported = 2;
++constexpr NSUInteger kLanguageStatusUnsupported = 3;
++
++struct TranslationClasses {
++  Class configuration = Nil;
++  Class session = Nil;
++  Class input = Nil;
++  Class availability = Nil;
++};
++
++const TranslationClasses& GetTranslationClasses() {
++  static const TranslationClasses classes = []() -> TranslationClasses {
++    NSBundle* bundle = [NSBundle
++        bundleWithPath:@"/System/Library/Frameworks/Translation.framework"];
++    if (!bundle || ![bundle load]) {
++      return {};
++    }
++
++    TranslationClasses result;
++    result.configuration = NSClassFromString(@"_LTTextSessionConfiguration");
++    result.session = NSClassFromString(@"_LTTextSession");
++    result.input = NSClassFromString(@"_LTTextInput");
++    Class text_result = NSClassFromString(@"_LTTextResult");
++
++    // Treat any change to the private API as unavailable.
++    if (!result.configuration || !result.session || !result.input ||
++        !text_result ||
++        ![result.configuration
++            instancesRespondToSelector:@selector(setSourceLocale:)] ||
++        ![result.configuration
++            instancesRespondToSelector:@selector(setTargetLocale:)] ||
++        ![result.configuration
++            instancesRespondToSelector:@selector(setIsHeadless:)] ||
++        ![result.session
++            instancesRespondToSelector:@selector(initWithConfiguration:)] ||
++        ![result.session
++            instancesRespondToSelector:@selector(setAllowOnlineTranslation:)] ||
++        ![result.session
++            instancesRespondToSelector:
++                @selector(translateBatch:itemHandler:completionHandler:)] ||
++        ![result.input instancesRespondToSelector:
++                           @selector(initWithSourceText:clientIdentifier:)] ||
++        ![text_result instancesRespondToSelector:@selector(clientIdentifier)] ||
++        ![text_result instancesRespondToSelector:@selector(targetText)]) {
++      return {};
++    }
++
++    // Without it, languages are assumed to be installed.
++    Class availability = NSClassFromString(@"_LTLanguageAvailability");
++    if ([availability
++            instancesRespondToSelector:
++                @selector(statusFromLanguage:toLanguage:completion:)]) {
++      result.availability = availability;
++    }
++
++    return result;
++  }();
++  return classes;
++}
++
++// Chromium's translate codes differ from Apple's for a few languages.
++NSLocale* LocaleForLanguage(std::string_view language) {
++  static constexpr auto kSynonyms =
++      base::MakeFixedFlatMap<std::string_view, std::string_view>({
++          {"no", "nb"},
++          {"zh-CN", "zh-Hans"},
++          {"zh-TW", "zh-Hant"},
++      });
++  if (const auto it = kSynonyms.find(language); it != kSynonyms.end()) {
++    language = it->second;
++  }
++
++  return
++      [NSLocale localeWithLocaleIdentifier:base::SysUTF8ToNSString(language)];
++}
++
++// Chromium's translate codes differ from Apple's for a few languages.
++std::string ToTranslateLanguageCode(std::string_view language) {
++  static constexpr auto kSynonyms =
++      base::MakeFixedFlatMap<std::string_view, std::string_view>({
++          {"nb", "no"},
++          {"zh-Hans", "zh-CN"},
++          {"zh-Hant", "zh-TW"},
++      });
++  if (const auto it = kSynonyms.find(language); it != kSynonyms.end()) {
++    return std::string(it->second);
++  }
++
++  return std::string(language);
++}
++
++// The page language is "und" when Chromium couldn't detect it, and the page
++// script asks for "auto" then.
++bool IsUnknownLanguage(std::string_view language) {
++  return language.empty() || language == "auto" || language == "und";
++}
++
++// Returns an Apple language code for |texts|, or an empty string.
++std::string DetectLanguage(const std::vector<std::u16string>& texts) {
++  NLLanguageRecognizer* recognizer = [[NLLanguageRecognizer alloc] init];
++  for (const std::u16string& text : texts) {
++    [recognizer processString:base::SysUTF16ToNSString(text + u"\n")];
++  }
++
++  NLLanguage language = recognizer.dominantLanguage;
++  if (!language || [language isEqualToString:NLLanguageUndetermined]) {
++    return std::string();
++  }
++
++  return base::SysNSStringToUTF8(language);
++}
++
++bool IsSameLanguage(std::string_view a, std::string_view b) {
++  NSLocale* locale_a = LocaleForLanguage(a);
++  NSLocale* locale_b = LocaleForLanguage(b);
++  const bool same_script =
++      locale_a.scriptCode == locale_b.scriptCode ||
++      [locale_a.scriptCode isEqualToString:locale_b.scriptCode];
++  return [locale_a.languageCode isEqualToString:locale_b.languageCode] &&
++         same_script;
++}
++
++PairState ToPairState(NSUInteger status) {
++  switch (status) {
++    case kLanguageStatusInstalled:
++      return PairState::kReady;
++    case kLanguageStatusSupported:
++      return PairState::kNeedsSetup;
++    case kLanguageStatusUnsupported:
++      return PairState::kUnsupported;
++    default:
++      return PairState::kUnknown;
++  }
++}
++
++// Asks the system how ready it is to translate |source_lang| to |target_lang|.
++void QueryPairState(const std::string& source_lang,
++                    const std::string& target_lang,
++                    base::OnceCallback<void(PairState)> callback) {
++  Class availability_class = GetTranslationClasses().availability;
++  if (!availability_class) {
++    std::move(callback).Run(PairState::kUnknown);
++    return;
++  }
++
++  id<HeliumLTLanguageAvailability> availability =
++      [[availability_class alloc] init];
++  // The completion handler runs on a framework queue.
++  __block auto reply = base::BindPostTaskToCurrentDefault(std::move(callback));
++  [availability statusFromLanguage:LocaleForLanguage(source_lang)
++                        toLanguage:LocaleForLanguage(target_lang)
++                        completion:^(NSUInteger status) {
++                          // Keep |availability| alive until it replies.
++                          [availability self];
++                          std::move(reply).Run(ToPairState(status));
++                        }];
++}
++
++// Polls until the pair is installed, unsupported, or |deadline| passes.
++void WaitForInstall(const std::string& source_lang,
++                    const std::string& target_lang,
++                    base::TimeTicks deadline,
++                    base::OnceCallback<void(bool)> callback,
++                    PairState state) {
++  if (state == PairState::kReady) {
++    std::move(callback).Run(true);
++    return;
++  }
++
++  const bool timed_out = base::TimeTicks::Now() >= deadline;
++  if (state == PairState::kUnsupported || timed_out) {
++    std::move(callback).Run(false);
++    return;
++  }
++
++  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(&QueryPairState, source_lang, target_lang,
++                     base::BindOnce(&WaitForInstall, source_lang, target_lang,
++                                    deadline, std::move(callback))),
++      kInstallPollInterval);
++}
++
++class Session : public PlainTextTranslationSession {
++ public:
++  Session() = default;
++  ~Session() override = default;
++
++ protected:
++  // PlainTextTranslationSession:
++  void TranslateTexts(const std::string& source_lang,
++                      const std::string& target_lang,
++                      std::vector<std::u16string> texts,
++                      TextsCallback callback) override {
++    // Chromium leaves the source unknown when its detection failed or when
++    // the user translates into the page's own language, so detect it here.
++    std::string source = source_lang;
++    if (IsUnknownLanguage(source)) {
++      source = ToTranslateLanguageCode(DetectLanguage(texts));
++      // Empty translations keep the original text, e.g. for numbers.
++      if (source.empty() || IsSameLanguage(source, target_lang)) {
++        std::move(callback).Run(std::vector<std::u16string>(texts.size()),
++                                source, TranslateErrors::NONE);
++        return;
++      }
++    }
++
++    id<HeliumLTTextSession> session = GetSession(source, target_lang);
++    if (!session) {
++      std::move(callback).Run(std::nullopt, std::string(),
++                              TranslateErrors::INITIALIZATION_ERROR);
++      return;
++    }
++
++    const TranslationClasses& classes = GetTranslationClasses();
++    NSMutableArray* batch = [NSMutableArray arrayWithCapacity:texts.size()];
++    for (size_t i = 0; i < texts.size(); ++i) {
++      id<HeliumLTTextInput> input = [classes.input alloc];
++      input = [input
++          initWithSourceText:base::SysUTF16ToNSString(texts[i])
++            clientIdentifier:base::SysUTF8ToNSString(base::NumberToString(i))];
++      if (!input) {
++        std::move(callback).Run(std::nullopt, std::string(),
++                                TranslateErrors::INITIALIZATION_ERROR);
++        return;
++      }
++
++      [batch addObject:input];
++    }
++
++    // The completion handler runs on a framework queue.
++    __block auto reply =
++        base::BindPostTaskToCurrentDefault(std::move(callback));
++    const size_t count = texts.size();
++    [session translateBatch:batch
++                itemHandler:nil
++          completionHandler:^(NSArray* results, NSError* error) {
++            // Keep |session| alive until it replies, even if it was replaced.
++            [session self];
++            if (error || !results) {
++              VLOG(1) << "Native translation failed: "
++                      << base::SysNSStringToUTF8([error description]);
++              std::move(reply).Run(std::nullopt, std::string(),
++                                   TranslateErrors::TRANSLATION_ERROR);
++              return;
++            }
++
++            std::move(reply).Run(ConvertResults(results, count), source,
++                                 TranslateErrors::NONE);
++          }];
++  }
++
++ private:
++  // Untranslated strings are left empty so the page keeps the original text.
++  static std::vector<std::u16string> ConvertResults(NSArray* results,
++                                                    size_t count) {
++    std::vector<std::u16string> translations(count);
++    NSUInteger position = 0;
++    for (id object in results) {
++      const NSUInteger result_position = position++;
++      if (![object respondsToSelector:@selector(targetText)]) {
++        continue;
++      }
++
++      id<HeliumLTTextResult> result = object;
++      NSString* target_text = [result targetText];
++      if (![target_text isKindOfClass:[NSString class]]) {
++        continue;
++      }
++
++      size_t index = result_position;
++      NSString* identifier =
++          [result respondsToSelector:@selector(clientIdentifier)]
++              ? [result clientIdentifier]
++              : nil;
++      size_t parsed_index;
++      if ([identifier isKindOfClass:[NSString class]] &&
++          base::StringToSizeT(base::SysNSStringToUTF8(identifier),
++                              &parsed_index)) {
++        index = parsed_index;
++      }
++
++      if (index < count) {
++        translations[index] = base::SysNSStringToUTF16(target_text);
++      }
++    }
++
++    return translations;
++  }
++
++  id<HeliumLTTextSession> GetSession(const std::string& source_lang,
++                                     const std::string& target_lang) {
++    if (session_ && session_source_lang_ == source_lang &&
++        session_target_lang_ == target_lang) {
++      return session_;
++    }
++
++    session_ = nil;
++    const TranslationClasses& classes = GetTranslationClasses();
++    if (!classes.session) {
++      return nil;
++    }
++
++    id<HeliumLTTextSessionConfiguration> configuration =
++        [[classes.configuration alloc] init];
++    [configuration setSourceLocale:LocaleForLanguage(source_lang)];
++    [configuration setTargetLocale:LocaleForLanguage(target_lang)];
++    // Headless sessions work without SwiftUI, but only with installed
++    // languages.
++    [configuration setIsHeadless:YES];
++
++    id<HeliumLTTextSession> session = [classes.session alloc];
++    session_ = [session initWithConfiguration:configuration];
++    // Keep page text on the device.
++    [session_ setAllowOnlineTranslation:NO];
++    session_source_lang_ = source_lang;
++    session_target_lang_ = target_lang;
++    return session_;
++  }
++
++  id<HeliumLTTextSession> __strong session_;
++  std::string session_source_lang_;
++  std::string session_target_lang_;
++};
++
++}  // namespace
++
++MacTranslationProvider::MacTranslationProvider() = default;
++
++MacTranslationProvider::~MacTranslationProvider() = default;
++
++std::string MacTranslationProvider::GetId() const {
++  return "macos";
++}
++
++std::u16string MacTranslationProvider::GetName() const {
++  return u"macOS";
++}
++
++bool MacTranslationProvider::IsAvailable() const {
++  return GetTranslationClasses().session != Nil;
++}
++
++bool MacTranslationProvider::SendsTextOffDevice() const {
++  return false;
++}
++
++TranslationProvider::PairState MacTranslationProvider::GetPairState(
++    const std::string& source_lang,
++    const std::string& target_lang) const {
++  const auto it = pair_states_.find(LanguagePair(source_lang, target_lang));
++  return it == pair_states_.end() ? PairState::kUnknown : it->second;
++}
++
++void MacTranslationProvider::PrepareTranslation(
++    const std::string& source_lang,
++    const std::string& target_lang,
++    const PrefService& prefs,
++    ConfirmSetupCallback confirm_setup,
++    PrepareCallback callback) {
++  // The session detects the language and fails if it isn't installed.
++  if (IsUnknownLanguage(source_lang)) {
++    std::move(callback).Run(PrepareResult::kReady);
++    return;
++  }
++
++  QueryPairState(source_lang, target_lang,
++                 base::BindOnce(&MacTranslationProvider::OnPairStateKnown,
++                                weak_ptr_factory_.GetWeakPtr(),
++                                LanguagePair(source_lang, target_lang),
++                                std::move(confirm_setup), std::move(callback)));
++}
++
++std::unique_ptr<TranslationSession> MacTranslationProvider::StartSession(
++    const GURL& url) {
++  return std::make_unique<Session>();
++}
++
++void MacTranslationProvider::OnPairStateKnown(
++    LanguagePair languages,
++    ConfirmSetupCallback confirm_setup,
++    PrepareCallback callback,
++    PairState state) {
++  pair_states_[languages] = state;
++  switch (state) {
++    case PairState::kUnknown:
++    case PairState::kReady:
++      std::move(callback).Run(PrepareResult::kReady);
++      return;
++    case PairState::kUnsupported:
++      std::move(callback).Run(PrepareResult::kUnsupported);
++      return;
++    case PairState::kNeedsSetup:
++      break;
++  }
++
++  Setup setup;
++  setup.kind = Setup::Kind::kSystemSettings;
++  std::move(confirm_setup)
++      .Run(setup,
++           base::BindOnce(&MacTranslationProvider::StartSetup,
++                          weak_ptr_factory_.GetWeakPtr(), std::move(languages)),
++           std::move(callback));
++}
++
++void MacTranslationProvider::StartSetup(
++    LanguagePair languages,
++    SetupProgressCallback progress,
++    base::OnceCallback<void(bool)> callback) {
++  // The user installs the languages there, so there's no progress to show.
++  platform_util::OpenExternal(GURL(kTranslationLanguagesSettingsUrl));
++  QueryPairState(
++      languages.first, languages.second,
++      base::BindOnce(&WaitForInstall, languages.first, languages.second,
++                     base::TimeTicks::Now() + kInstallTimeout,
++                     base::BindOnce(&MacTranslationProvider::OnPairInstalled,
++                                    weak_ptr_factory_.GetWeakPtr(), languages,
++                                    std::move(callback))));
++}
++
++void MacTranslationProvider::OnPairInstalled(
++    LanguagePair languages,
++    base::OnceCallback<void(bool)> callback,
++    bool installed) {
++  if (installed) {
++    pair_states_[std::move(languages)] = PairState::kReady;
++  }
++
++  std::move(callback).Run(installed);
++}
++
++}  // namespace translate
