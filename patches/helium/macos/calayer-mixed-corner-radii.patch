@@ -1,0 +1,326 @@
+--- a/ui/accelerated_widget_mac/ca_renderer_layer_tree.h
++++ b/ui/accelerated_widget_mac/ca_renderer_layer_tree.h
+@@ -182,6 +182,10 @@ class ACCELERATED_WIDGET_MAC_EXPORT CARe
+     bool is_singleton_sorting_context_ = false;
+     CALayer* __strong clipping_ca_layer_;
+     CALayer* __strong rounded_corner_ca_layer_;
++    // Sublayer of `rounded_corner_ca_layer_` with the same bounds that rounds
++    // the corners with a second, different radius. Only exists while
++    // `rounded_corner_bounds_` has such corners.
++    CALayer* __strong inner_rounded_corner_ca_layer_;
+ 
+     // The status when used as an old layer.
+     bool ca_layer_used_ = false;
+--- a/ui/accelerated_widget_mac/ca_renderer_layer_tree.mm
++++ b/ui/accelerated_widget_mac/ca_renderer_layer_tree.mm
+@@ -63,25 +63,34 @@ bool UseCALayerContentsHeadroom() {
+   return false;
+ }
+ 
+-// Applies hardware `cornerRadius` and `maskedCorners` to `layer` if `rrect` can
+-// be represented natively by CALayer (no rounded corners, uniform circular
+-// corners on all 4 corners, or a single uniform circular radius on a subset of
+-// corners with the remaining corners square). Returns false if `rrect` has
+-// elliptical corners or multiple distinct non-zero corner radii.
+-bool ApplyCornerRadiusToCALayer(CALayer* layer,
+-                                const gfx::RRectF& rrect,
+-                                float scale_factor) {
+-  if (rrect.GetType() <= gfx::RRectF::Type::kSingle) {
+-    static constexpr CACornerMask kAllCorners =
+-        kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner |
+-        kCALayerMaxXMaxYCorner | kCALayerMinXMaxYCorner;
+-    layer.cornerRadius = rrect.GetSimpleRadius() / scale_factor;
+-    layer.maskedCorners = kAllCorners;
+-    return true;
++// Inserts `inner_layer` between `layer` and its sublayers, or takes it out
++// again, keeping the order of the sublayers.
++void SetHasInnerLayer(CALayer* layer,
++                      CALayer* __strong& inner_layer,
++                      bool has_inner_layer) {
++  if (has_inner_layer == (inner_layer != nil)) {
++    return;
+   }
++  if (has_inner_layer) {
++    inner_layer = [[CALayer alloc] init];
++    inner_layer.anchorPoint = CGPointZero;
++    for (CALayer* sublayer in [layer.sublayers copy]) {
++      [inner_layer addSublayer:sublayer];
++    }
++    [layer addSublayer:inner_layer];
++  } else {
++    for (CALayer* sublayer in [inner_layer.sublayers copy]) {
++      [layer addSublayer:sublayer];
++    }
++    [inner_layer removeFromSuperlayer];
++    inner_layer = nil;
++  }
++}
+ 
+-  // Note that corners are already flipped for Apple "Y = 0 is the bottom of the
+-  // screen" coordinate system. This makes the RRect corner names misleading.
++// Returns the CALayer corners in `group`. Note that corners are already flipped
++// for Apple "Y = 0 is the bottom of the screen" coordinate system. This makes
++// the RRect corner names misleading.
++CACornerMask ToCACornerMask(const CALayerCornerGroup& group) {
+   using Corner = gfx::RRectF::Corner;
+   static constexpr std::pair<Corner, CACornerMask> kCorners[] = {
+       {Corner::kUpperLeft, kCALayerMinXMinYCorner},
+@@ -89,33 +98,41 @@ bool ApplyCornerRadiusToCALayer(CALayer*
+       {Corner::kLowerRight, kCALayerMaxXMaxYCorner},
+       {Corner::kLowerLeft, kCALayerMinXMaxYCorner},
+   };
+-  float uniform_radius = 0.0f;
+-  CACornerMask masked_corners = 0;
+-  for (const auto& [corner, mask] : kCorners) {
+-    const gfx::Vector2dF radii = rrect.GetCornerRadii(corner);
+-    if (radii.x() != radii.y()) {
+-      return false;
+-    }
+-    if (radii.x() > 0.0f) {
+-      if (uniform_radius > 0.0f && uniform_radius != radii.x()) {
+-        return false;
+-      }
+-      uniform_radius = radii.x();
+-      masked_corners |= mask;
+-    }
++  CACornerMask mask = 0;
++  for (const auto& [corner, ca_corner] : kCorners) {
++    if (group.Has(corner)) {
++      mask |= ca_corner;
++    }
++  }
++  return mask;
++}
++
++// Applies hardware `cornerRadius` and `maskedCorners` to `layer` for the first
++// group of `corners`. A CALayer rounds its corners with a single radius, so the
++// second group goes to `inner_layer`, which is inserted below `layer` while it
++// is needed.
++void ApplyCornerRadiusToCALayer(CALayer* layer,
++                                CALayer* __strong& inner_layer,
++                                const CALayerCornerGroups& corners,
++                                float scale_factor) {
++  layer.cornerRadius = corners.first.radius / scale_factor;
++  layer.maskedCorners = ToCACornerMask(corners.first);
++  SetHasInnerLayer(layer, inner_layer, corners.second.corners != 0);
++  if (inner_layer) {
++    inner_layer.cornerRadius = corners.second.radius / scale_factor;
++    inner_layer.maskedCorners = ToCACornerMask(corners.second);
+   }
+-  layer.cornerRadius = uniform_radius / scale_factor;
+-  layer.maskedCorners = masked_corners;
+-  return true;
+ }
+ 
+ // Clips CALayer `layer`'s to `rrect` using `scale_factor`. Sets all clipping,
+-// transform, and corner properties necessary to ensure a correct clip.
++// transform, and corner properties necessary to ensure a correct clip, using
++// `inner_layer` for a second corner radius.
+ //
+ // Fails on any `rrect` which is not compatible with CALayer's rendering
+ // capabilities (this should have been detected earlier and sent through a
+ // different rendering pathway).
+ void ClipCALayerToRRectF(CALayer* layer,
++                         CALayer* __strong& inner_layer,
+                          const gfx::RRectF& rrect,
+                          float scale_factor) {
+   // Do common configuration regardless of RRectF type.
+@@ -129,7 +146,16 @@ void ClipCALayerToRRectF(CALayer* layer,
+   layer.sublayerTransform = CATransform3DMakeTranslation(
+       -dip_rounded_corner_bounds.x(), -dip_rounded_corner_bounds.y(), 0);
+ 
+-  CHECK(ApplyCornerRadiusToCALayer(layer, rrect, scale_factor));
++  const std::optional<CALayerCornerGroups> corners =
++      GetCALayerCornerGroups(rrect);
++  CHECK(corners);
++  ApplyCornerRadiusToCALayer(layer, inner_layer, *corners, scale_factor);
++  if (inner_layer) {
++    inner_layer.masksToBounds = true;
++    inner_layer.position = layer.position;
++    inner_layer.bounds = layer.bounds;
++    inner_layer.sublayerTransform = layer.sublayerTransform;
++  }
+ }
+ 
+ class ComparatorSkColor4f {
+@@ -1040,6 +1066,8 @@ void CARendererLayerTree::ClipAndSorting
+     DCHECK(old_layer_->rounded_corner_ca_layer_);
+     std::swap(clipping_ca_layer_, old_layer_->clipping_ca_layer_);
+     std::swap(rounded_corner_ca_layer_, old_layer_->rounded_corner_ca_layer_);
++    std::swap(inner_rounded_corner_ca_layer_,
++              old_layer_->inner_rounded_corner_ca_layer_);
+     update_is_clipped = old_layer_->is_clipped_ != is_clipped_;
+     update_clip_rect =
+         update_is_clipped || old_layer_->clip_rect_ != clip_rect_;
+@@ -1066,14 +1094,17 @@ void CARendererLayerTree::ClipAndSorting
+   if (!old_layer_ ||
+       old_layer_->rounded_corner_bounds_ != rounded_corner_bounds_) {
+     if (!rounded_corner_bounds_.IsEmpty()) {
+-      ClipCALayerToRRectF(rounded_corner_ca_layer_, rounded_corner_bounds_,
+-                          tree()->scale_factor_);
++      ClipCALayerToRRectF(rounded_corner_ca_layer_,
++                          inner_rounded_corner_ca_layer_,
++                          rounded_corner_bounds_, tree()->scale_factor_);
+     } else {
+       rounded_corner_ca_layer_.masksToBounds = false;
+       rounded_corner_ca_layer_.position = CGPointZero;
+       rounded_corner_ca_layer_.bounds = CGRectZero;
+       rounded_corner_ca_layer_.sublayerTransform = CATransform3DIdentity;
+       rounded_corner_ca_layer_.cornerRadius = 0;
++      SetHasInnerLayer(rounded_corner_ca_layer_, inner_rounded_corner_ca_layer_,
++                       false);
+     }
+   }
+ 
+@@ -1111,7 +1142,9 @@ void CARendererLayerTree::ClipAndSorting
+ 
+ void CARendererLayerTree::TransformLayer::CommitToCA(
+     CALayer* last_committed_transform_ca_layer) {
+-  CALayer* superlayer = parent_layer_->rounded_corner_ca_layer_;
++  CALayer* superlayer = parent_layer_->inner_rounded_corner_ca_layer_
++                            ? parent_layer_->inner_rounded_corner_ca_layer_
++                            : parent_layer_->rounded_corner_ca_layer_;
+   bool update_transform = true;
+ 
+   if (old_layer_) {
+--- a/components/viz/service/display/ca_layer_overlay.cc
++++ b/components/viz/service/display/ca_layer_overlay.cc
+@@ -80,36 +80,6 @@ bool FilterOperationSupported(const cc::
+   }
+ }
+ 
+-// Returns whether the specified `RRectF` is representable as a single radius
+-// plus a bitmask of which corners the radius applies to (with the other corners
+-// being square). This is the most specific corner format supported by CALayer.
+-bool IsMaskableRRect(const gfx::RRectF& rrect) {
+-  // Certain simple types of rrects are always supported.
+-  if (rrect.GetType() <= gfx::RRectF::Type::kSingle) {
+-    return true;
+-  }
+-
+-  // Verify that if there are rounded corners, all have simple radii (x == y)
+-  // and all corners which are rounded have the same simple radius.
+-  using Corner = gfx::RRectF::Corner;
+-  float found = 0.0f;
+-  for (auto corner : {Corner::kUpperLeft, Corner::kUpperRight,
+-                      Corner::kLowerRight, Corner::kLowerLeft}) {
+-    const auto radii = rrect.GetCornerRadii(corner);
+-    const float radius = radii.x();
+-    if (radius != radii.y()) {
+-      return false;
+-    }
+-    if (radius > 0.0f) {
+-      if (found > 0.0f && found != radius) {
+-        return false;
+-      }
+-      found = radius;
+-    }
+-  }
+-  return true;
+-}
+-
+ gfx::CALayerResult FromRenderPassQuad(
+     const DisplayResourceProvider* resource_provider,
+     const AggregatedRenderPassDrawQuad* quad,
+@@ -234,13 +204,12 @@ class CALayerOverlayProcessorInternal {
+     }
+ 
+     // Support rounded corner bounds when they have the same rect as the clip
+-    // rect, and all corners have the same radius or are zero. Note that it is
+-    // entirely possible to make rounded corner rects independent of clip rect
+-    // (by adding another CALayer to the tree). Handling non-single border radii
+-    // is also, but requires APIs not supported on all macOS versions.
++    // rect, and CALayers can round their corners (see GetCALayerCornerGroups).
++    // Note that it is entirely possible to make rounded corner rects
++    // independent of clip rect (by adding another CALayer to the tree).
+     if (quad->shared_quad_state->mask_filter_info.HasRoundedCorners()) {
+-      if (!IsMaskableRRect(quad->shared_quad_state->mask_filter_info
+-                               .rounded_corner_bounds())) {
++      if (!ui::GetCALayerCornerGroups(quad->shared_quad_state->mask_filter_info
++                                          .rounded_corner_bounds())) {
+         return gfx::kCALayerFailedQuadRoundedCornerNotUniform;
+       }
+     }
+--- a/ui/gl/ca_renderer_layer_params.cc
++++ b/ui/gl/ca_renderer_layer_params.cc
+@@ -44,4 +44,43 @@ CARendererLayerParams::CARendererLayerPa
+     const CARendererLayerParams& other) = default;
+ CARendererLayerParams::~CARendererLayerParams() = default;
+ 
++std::optional<CALayerCornerGroups> GetCALayerCornerGroups(
++    const gfx::RRectF& rrect) {
++  using Corner = gfx::RRectF::Corner;
++  static constexpr Corner kCorners[] = {Corner::kUpperLeft, Corner::kUpperRight,
++                                        Corner::kLowerRight,
++                                        Corner::kLowerLeft};
++  CALayerCornerGroups groups;
++
++  // Certain simple types of rrects round all corners alike.
++  if (rrect.GetType() <= gfx::RRectF::Type::kSingle) {
++    groups.first.radius = rrect.GetSimpleRadius();
++    for (Corner corner : kCorners) {
++      groups.first.corners |= CALayerCornerGroup::Bit(corner);
++    }
++    return groups;
++  }
++
++  for (Corner corner : kCorners) {
++    const gfx::Vector2dF radii = rrect.GetCornerRadii(corner);
++    if (radii.x() != radii.y()) {
++      return std::nullopt;
++    }
++    const float radius = radii.x();
++    if (radius == 0.0f) {
++      continue;
++    }
++    if (!groups.first.corners || groups.first.radius == radius) {
++      groups.first.radius = radius;
++      groups.first.corners |= CALayerCornerGroup::Bit(corner);
++    } else if (!groups.second.corners || groups.second.radius == radius) {
++      groups.second.radius = radius;
++      groups.second.corners |= CALayerCornerGroup::Bit(corner);
++    } else {
++      return std::nullopt;
++    }
++  }
++  return groups;
++}
++
+ }  // namespace ui
+--- a/ui/gl/ca_renderer_layer_params.h
++++ b/ui/gl/ca_renderer_layer_params.h
+@@ -68,6 +68,34 @@ struct GL_EXPORT CARendererLayerParams {
+   bool is_render_pass_draw_quad;
+ };
+ 
++// A circular corner radius and the corners of a rounded rect that use it.
++struct CALayerCornerGroup {
++  static constexpr uint32_t Bit(gfx::RRectF::Corner corner) {
++    return 1u << static_cast<uint32_t>(corner);
++  }
++  bool Has(gfx::RRectF::Corner corner) const { return corners & Bit(corner); }
++
++  float radius = 0.0f;
++  // Bitmask of `Bit()` for each corner in the group.
++  uint32_t corners = 0;
++};
++
++// The corners of a rounded rect grouped by radius, the way CALayers round them.
++// A CALayer rounds a subset of its corners with a single circular radius, so
++// CARendererLayerTree rounds `second` with a nested layer. `second` has no
++// corners while every rounded corner shares the radius of `first`.
++struct CALayerCornerGroups {
++  CALayerCornerGroup first;
++  CALayerCornerGroup second;
++};
++
++// Returns how CALayers round `rrect`, or nullopt if they can't because a corner
++// is elliptical or the corners use more than two distinct radii. Viz promotes a
++// quad with rounded corners to a CALayer only if this accepts them, and
++// CARendererLayerTree rounds them with the result.
++GL_EXPORT std::optional<CALayerCornerGroups> GetCALayerCornerGroups(
++    const gfx::RRectF& rrect);
++
+ }  // namespace ui
+ 
+ #endif  // UI_GL_CA_RENDERER_LAYER_PARAMS_H_
