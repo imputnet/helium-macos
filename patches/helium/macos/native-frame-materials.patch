@@ -516,7 +516,7 @@
    NativeWidgetMac::OnWidgetDestroyed(widget);
  }
  
-@@ -760,6 +634,8 @@ NativeWidgetMacNSWindow* BrowserNativeWi
+@@ -761,6 +635,8 @@ NativeWidgetMacNSWindow* BrowserNativeWi
      const remote_cocoa::mojom::CreateWindowParams* params) {
    CHECK(browser_view_);
    NativeWidgetMacNSWindow* ns_window = NativeWidgetMac::CreateNSWindow(params);
@@ -525,7 +525,7 @@
    touch_bar_delegate_ = [[BrowserWindowTouchBarViewsDelegate alloc]
        initWithBrowser:browser_view_->browser()
                 window:ns_window];
-@@ -797,22 +673,7 @@ void BrowserNativeWidgetMac::OnWidgetIni
+@@ -798,22 +674,7 @@ void BrowserNativeWidgetMac::OnWidgetIni
        GetWidget()->RegisterPaintAsActiveChangedCallback(
            base::BindRepeating(&BrowserNativeWidgetMac::UpdateBackgroundColor,
                                base::Unretained(this)));
@@ -549,7 +549,7 @@
  
    // The location bar takes focus inside Widget::Show(), and with an input
    // method such as Japanese, AppKit then activates that input method for the
-@@ -856,7 +717,7 @@ void BrowserNativeWidgetMac::EndInputCon
+@@ -857,7 +718,7 @@ void BrowserNativeWidgetMac::EndInputCon
  
  void BrowserNativeWidgetMac::OnWidgetThemeChanged(views::Widget* widget) {
    NativeWidgetMac::OnWidgetThemeChanged(widget);
@@ -558,7 +558,7 @@
  }
  
  void BrowserNativeWidgetMac::OnWindowDestroying(
-@@ -875,8 +736,7 @@ void BrowserNativeWidgetMac::OnWindowDes
+@@ -876,8 +737,7 @@ void BrowserNativeWidgetMac::OnWindowDes
  
  void BrowserNativeWidgetMac::OnWidgetActivationChanged(views::Widget* widget,
                                                         bool active) {
@@ -568,7 +568,7 @@
  }
  
  void BrowserNativeWidgetMac::EnabledStateChangedForCommand(int id,
-@@ -977,29 +837,15 @@ void BrowserNativeWidgetMac::AnnounceTex
+@@ -978,29 +838,15 @@ void BrowserNativeWidgetMac::AnnounceTex
    }
  }
  
@@ -604,7 +604,7 @@
    if (!GetNSWindowHost()) {
      return;
    }
-@@ -1009,234 +855,63 @@ void BrowserNativeWidgetMac::RemoveGlass
+@@ -1010,234 +856,63 @@ void BrowserNativeWidgetMac::RemoveGlass
      return;
    }
  

@@ -2,7 +2,6 @@ upstream-fixes/macos/option-key-center-live-resize.patch
 
 ungoogled-chromium/macos/fix-disabling-safebrowsing.patch
 ungoogled-chromium/macos/fix-dsymutil.patch
-ungoogled-chromium/macos/no-unknown-warnings.patch
 
 helium/macos/fix-rust-allocator-in-component-builds.patch
 helium/macos/move-macos-settings.patch
@@ -20,6 +19,7 @@ helium/macos/open-shortcuts-settings-action.patch
 helium/macos/native-translation-context-option.patch
 helium/macos/prevent-reset-on-keychain-unavailability.patch
 helium/macos/chromium-signing.patch
+helium/macos/respect-swiftshader-buildflag.patch
 helium/macos/lockdown-mode-imageio.patch
 helium/macos/disable-chromium-immersive-fullscreen.patch
 helium/macos/helium-immersive-fullscreen.patch
