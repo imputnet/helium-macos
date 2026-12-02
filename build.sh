@@ -25,7 +25,7 @@ done
 
 shift "$(($OPTIND -1))"
 
-_arch=${1:-arm64}
+_arch=${1:-$_arch}
 
 # Add local clang and build tools to PATH
 # export PATH="$PATH:$_src_dir/third_party/llvm-build/Release+Asserts/bin"

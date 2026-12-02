@@ -1,13 +1,7 @@
 #!/bin/bash
 set -exo pipefail
 
-sudo mdutil -a -i off
-
-brew install ninja coreutils python@3.14 quilt llvm@20 --overwrite
-brew unlink python || true
-brew link python@3.14 llvm@20 --force
-
-pip3.14 install httplib2==0.22.0 requests Pillow --break
+brew install quilt
 
 source dev.sh
 
@@ -21,7 +15,7 @@ if [ "$1" = "sub" ]; then
     he sub
 
     cd "$_src_dir"
-    cat components/omnibox_strings.grdp | grep -q Helium
+    grep -q Hydrogen components/omnibox_strings.grdp
     exit 0
 fi
 
@@ -32,10 +26,10 @@ if grep -q 'offset .* lines' setup.log; then
 fi
 
 cd "$_src_dir"
-timeout 30 ninja -C out/Default chrome chromedriver
+SISO_PATH="$_siso_path" timeout 30 python3 "$_depot_tools_dir/autoninja.py" -C "$_out_dir" chrome chromedriver
 _status_code=$?
 
-if [ $_status_code != 124 ]; then
+if [ "$_status_code" != 124 ] && [ "$_status_code" != 0 ]; then
     echo "failed with status code $_status_code" >&2
     exit 1
 fi

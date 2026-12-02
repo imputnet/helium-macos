@@ -43,7 +43,7 @@ done
 
 shift "$(($OPTIND -1))"
 
-_target_cpu=${1:-arm64}
+_target_cpu=${1:-$(uname -m)}
 
 if $retrieve_generic; then
     if $clone; then
@@ -78,7 +78,7 @@ if $retrieve_toolchain; then
     mkdir -p "$NODE/mac_arm64"
     mv "$NODE/mac/node-darwin-arm64" "$NODE/mac_arm64/"
 
-    case "$_target_cpu" in
+    case "$(uname -m)" in
       arm64) _esbuild_platform="darwin-arm64" ;;
       x86_64) _esbuild_platform="darwin-x64" ;;
       *) echo "Unsupported macOS architecture: $_target_cpu" >&2; exit 1 ;;

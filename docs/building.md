@@ -21,7 +21,7 @@
     * Note that you might need to use `--break-system-packages` if you don't want to use a
       dedicated Python environment for building Helium.
 1. Install Metal toolchain: `xcodebuild -downloadComponent MetalToolchain`
-1. Install Ninja via Homebrew: `brew install ninja`
+1. Install Ninja and Node.js via Homebrew: `brew install ninja node`
 1. Install wget via Homebrew: `brew install wget`
 1. Install GNU coreutils and readline via Homebrew: `brew install coreutils readline`
 1. Unlink binutils to use the one provided with Xcode: `brew unlink binutils`
@@ -42,8 +42,8 @@ If you want to notarize the build, you need to have an Apple Developer ID and a 
 If you don't have an Apple Developer ID to sign the build (or you don't want to sign it), you can simply not specify MACOS_CERTIFICATE_NAME.
 
 ```sh
-git clone --recurse-submodules https://github.com/imputnet/helium-macos.git
-cd helium-macos
+git clone --recurse-submodules https://github.com/AverageYT/hydrogen-macos.git
+cd hydrogen-macos
 ```
 
 to switch to the desired release or development branch.

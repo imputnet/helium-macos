@@ -8,13 +8,8 @@
 alias quilt='quilt --quiltrc -'
 
 # Assume this script lives within devutils/
-if command -v greadlink >/dev/null 2>&1; then
-  PLATFORM_ROOT=$(dirname $(dirname $(greadlink -f $0)))
-elif command -v realpath >/dev/null 2>&1; then
-  PLATFORM_ROOT=$(dirname $(dirname $(realpath "$0")))
-else
-  PLATFORM_ROOT=$(python3 -c 'import os,sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$0")
-fi
+_source_file="${BASH_SOURCE[0]:-$0}"
+PLATFORM_ROOT="$(cd "$(dirname "$_source_file")/.." && pwd -P)"
 
 export QUILT_PATCHES="$PLATFORM_ROOT/patches"
 export QUILT_SERIES="series.merged"

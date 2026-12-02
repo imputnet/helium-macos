@@ -3,13 +3,8 @@
 _arch="$(/usr/bin/uname -m)"
 
 # General paths
-if command -v greadlink >/dev/null 2>&1; then
-  _root_dir=$(dirname "$(greadlink -f "$0")")
-elif command -v realpath >/dev/null 2>&1; then
-  _root_dir=$(dirname "$(realpath "$0")")
-else
-  _root_dir=$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$0")
-fi
+_source_file="${BASH_SOURCE[0]:-$0}"
+_root_dir="$(cd "$(dirname "$_source_file")" && pwd -P)"
 _download_cache="$_root_dir/build/download_cache"
 _src_dir="$_root_dir/build/src"
 _out_dir="$_src_dir/out/Default"
