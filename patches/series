@@ -1,5 +1,3 @@
-upstream-fixes/macos/option-key-center-live-resize.patch
-
 ungoogled-chromium/macos/fix-disabling-safebrowsing.patch
 
 helium/macos/fix-rust-allocator-in-component-builds.patch
