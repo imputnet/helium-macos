@@ -61,6 +61,13 @@ prepare_sources() {
   helium_resources
 }
 
+fetch_pgo_profile() {
+  local arch="$1" profile="$_src_dir/chrome/build/pgo_profiles/helium.profdata"
+
+  rm -f "$profile"
+  python3 "$_main_repo/utils/pgo_profile.py" --id "macos-$arch" -o "$profile" && [ -f "$profile" ]
+}
+
 write_gn_args() {
   local arch="$1" mode="$2" args="$_out_dir/args.gn"
   local target_cpu=arm64
@@ -102,6 +109,8 @@ write_gn_args() {
 
   if [ -n "${HELIUM_PGO_INSTRUMENT:-}" ]; then
     cat "$_main_repo/devutils/pgo/instrument.gn" >> "$args"
+  elif [ "$mode" != dev ] && fetch_pgo_profile "$arch"; then
+    echo 'pgo_data_path = "//chrome/build/pgo_profiles/helium.profdata"' >> "$args"
   fi
 }
 
