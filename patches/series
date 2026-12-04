@@ -17,6 +17,7 @@ helium/macos/native-translation-context-option.patch
 helium/macos/prevent-reset-on-keychain-unavailability.patch
 helium/macos/chromium-signing.patch
 helium/macos/respect-swiftshader-buildflag.patch
+helium/macos/widevine-helper-entitlements.patch
 helium/macos/lockdown-mode-imageio.patch
 helium/macos/disable-chromium-immersive-fullscreen.patch
 helium/macos/helium-immersive-fullscreen.patch
