@@ -1,0 +1,42 @@
+--- a/third_party/sparkle/Sparkle/SPUAutomaticUpdateDriver.m
++++ b/third_party/sparkle/Sparkle/SPUAutomaticUpdateDriver.m
+@@ -152,4 +152,24 @@ static BOOL SPUUpdateRequiresUserAttenti
+     [_coreDriver abortUpdateAndShowNextUpdateImmediately:showNextUpdateImmediately error:error];
+ }
+ 
++- (void)downloadDriverDidReceiveExpectedContentLength:(uint64_t)expectedContentLength
++{
++    [_userDriver showDownloadDidReceiveExpectedContentLength:expectedContentLength];
++}
++
++- (void)downloadDriverDidReceiveDataOfLength:(uint64_t)length
++{
++    [_userDriver showDownloadDidReceiveDataOfLength:length];
++}
++
++- (void)coreDriverDidStartExtractingUpdate
++{
++    [_userDriver showDownloadDidStartExtractingUpdate];
++}
++
++- (void)installerDidExtractUpdateWithProgress:(double)progress
++{
++    [_userDriver showExtractionReceivedProgress:progress];
++}
++
+ @end
+--- a/third_party/sparkle/Configurations/strip-framework.sh
++++ b/third_party/sparkle/Configurations/strip-framework.sh
+@@ -40,6 +40,12 @@ if [[ "$SPARKLE_BUILD_UI_BITS" -eq 0 ]];
+     rm -rf "${FRAMEWORK_PATH}"/"Versions/"${FRAMEWORK_VERSION}"/Resources"/"ReleaseNotesColorStyle.css"
+ fi
+ 
++# Remove headers
++
++find "${FRAMEWORK_PATH}" \
++    \( -name Headers -o -name PrivateHeaders \) \
++    -prune -exec rm -rf {} +
++
+ # Remove localization files if requested
+ 
+ if [[ "$SPARKLE_COPY_LOCALIZATIONS" -eq 0 ]]; then

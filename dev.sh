@@ -37,10 +37,20 @@ ___helium_setup_presetup() {
         --chromium-tree "$_src_dir"
 }
 
+___helium_mount() {
+    python3 "$_main_repo/utils/mount.py" mount --symlink \
+        -p "$_root_dir/patches" "$_src_dir"
+}
+
+___helium_add() {
+    python3 "$_main_repo/utils/new_source.py" "$_src_dir" "$@"
+}
+
 ___helium_setup() {
     ___helium_setup_presetup "$@"
 
     "$_root_dir/devutils/update_patches.sh" merge
+    ___helium_mount
 
     cd "$_src_dir"
     quilt push -a --refresh
@@ -159,11 +169,17 @@ ___helium_wt_new() {
 
     git -C "$_root_dir" diff --binary HEAD -- . ":!patches" ":!helium-chromium" \
         | git -C "$dest" apply --allow-empty
-    git -C "$_main_repo" diff --binary HEAD -- . ":!patches" \
+    git -C "$_main_repo" diff --binary HEAD -- . ":!patches" ":!chromium" \
         | git -C "$dest/helium-chromium" apply --allow-empty
 
     rm -rf "$dest/patches"
     /bin/cp -c -R "$_root_dir/patches" "$dest/patches"
+
+    # copy chromium/ as well, build/src links into it
+    if [ -d "$_main_repo/chromium" ]; then
+        rm -rf "$dest/helium-chromium/chromium"
+        /bin/cp -c -R -p "$_main_repo/chromium" "$dest/helium-chromium/chromium"
+    fi
 
     mkdir -p "$dest/build"
     ln -s "${_download_cache:A}" "$dest/build/download_cache"
@@ -214,6 +230,7 @@ ___helium_pull() {
     done
 
     "$_root_dir/devutils/update_patches.sh" merge
+    ___helium_mount
     cd "$_src_dir" && quilt push -a --refresh
 }
 
@@ -226,6 +243,7 @@ ___helium_patches_unmerge() {
 }
 
 ___helium_quilt_push() {
+    ___helium_mount
     cd "$_src_dir" && quilt push -a --refresh
 }
 
@@ -319,6 +337,8 @@ ___helium_menu() {
         unmerge) ___helium_patches_unmerge;;
         push) ___helium_quilt_push;;
         pop) ___helium_quilt_pop;;
+        mount) ___helium_mount;;
+        add) shift; ___helium_add "$@";;
         pull) ___helium_pull;;
 
         validate) ___helium_validate "$2";;
@@ -351,6 +371,9 @@ ___helium_menu() {
             echo "\tunmerge - unmerges all patches" >&2
             echo "\tpush - applies all patches" >&2
             echo "\tpop - undoes all patches" >&2
+            echo "\tmount - links helium-chromium/chromium files into the source tree" >&2
+            echo "\tadd <path>... - moves new source tree files into helium-chromium/chromium," >&2
+            echo "\t         or creates them there with a license header" >&2
             echo "\tpull - undoes all patches, pulls from git, redoes all patches" >&2
 
             echo "\n" >&2

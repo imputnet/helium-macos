@@ -166,20 +166,25 @@ Confused about quilt? Run ```man quilt``` to read more about its functionality.
     he presetup
     ```
 
+1. Merge the patch series and link the files from `helium-chromium/chromium` into the source tree:
+    ```sh
+    he merge && he mount
+    ```
+
 1. Switch to src directory
     ```sh
     cd build/src
     ```
 
 1. Use `quilt` to refresh all patches: `quilt push -a --refresh`
-   * If an error occurs, go to the next step. Otherwise, skip to Step 7.
+   * If an error occurs, go to the next step. Otherwise, skip to Step 8.
 
 1. Use `quilt` to fix the broken patch:
     1. Run `quilt push -f`
     2. Edit the broken files as necessary by adding (`quilt edit ...` or `quilt add ...`) or removing (`quilt remove ...`) files as necessary
         * When removing large chunks of code, remove each line instead of using language features to hide or remove the code. This makes the patches less susceptible to breakages when using quilt's refresh command (e.g. quilt refresh updates the line numbers based on the patch context, so it's possible for new but desirable code in the middle of the block comment to be excluded.). It also helps with readability when someone wants to see the changes made based on the patch alone.
     3. Refresh the patch: `quilt refresh`
-    4. Go back to Step 5.
+    4. Go back to Step 6.
 
 1. After all patches are fixed, run `he version && he configure` to finish build env setup.
 1. Build and run Helium to verify that everything functions as intended: `he build && he run`
