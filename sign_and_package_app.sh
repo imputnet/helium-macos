@@ -3,6 +3,13 @@
 _root_dir="$(dirname "$(greadlink -f "$0")")"
 _app="out/Default/Helium.app"
 _packaging="out/Default/Helium Packaging"
+_framework="$_app/Contents/Frameworks/Helium Framework.framework"
+
+if [ -n "${EVS_PASSWD:+set}" ]; then
+  python3 -m castlabs_evs.vmp -n sign \
+    "$_framework/Helium Framework" \
+    "$_framework/Resources/Helium Framework.sig"
+fi
 
 if [ -n "${MACOS_CERTIFICATE_NAME:-}" ]; then
   if [ -n "${PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_PATH:-}" ]; then

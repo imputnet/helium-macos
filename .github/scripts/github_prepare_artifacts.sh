@@ -34,6 +34,10 @@ if [ -f "$_root_dir/build_finished_$_target_cpu.log" ]; then
       | base64 --decode > "$PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_PATH"
   fi
 
+  if [ -n "${EVS_PASSWD:+set}" ]; then
+    pip3 install castlabs-evs==1.3.4 --break-system-packages
+  fi
+
   export OUT_DMG_PATH="$_root_dir/$_file_name"
   "$_root_dir/sign_and_package_app.sh"
 
