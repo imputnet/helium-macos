@@ -22,6 +22,10 @@ inputs:
     type: string
   PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_B64:
     type: string
+  EVS_ACCOUNT_NAME:
+    type: string
+  EVS_PASSWD:
+    type: string
 outputs:
   status:
     value: ${{ steps.build.outputs.status }}
@@ -51,6 +55,8 @@ runs:
         PROD_MACOS_NOTARIZATION_TEAM_ID: ${{ inputs.PROD_MACOS_NOTARIZATION_TEAM_ID }}
         PROD_MACOS_NOTARIZATION_PWD: ${{ inputs.PROD_MACOS_NOTARIZATION_PWD }}
         PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_B64: ${{ inputs.PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_B64 }}
+        EVS_ACCOUNT_NAME: ${{ inputs.EVS_ACCOUNT_NAME }}
+        EVS_PASSWD: ${{ inputs.EVS_PASSWD }}
     - name: Upload part build artifact
       uses: actions/upload-artifact@v4
       with:
