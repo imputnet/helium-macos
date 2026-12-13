@@ -1,4 +1,5 @@
 enable_cdm_host_verification=true
+enable_platform_ac3_eac3_audio=true
 enable_swiftshader=false
 is_debug=false
 is_official_build=true
